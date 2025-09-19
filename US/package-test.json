@@ -1,0 +1,17 @@
+{
+  "name": "artisan-hub-rules-testing",
+  "version": "1.0.0",
+  "description": "Testing package for Firestore security rules",
+  "scripts": {
+    "test:rules": "node test-firestore-rules.js",
+    "test:rules:watch": "nodemon test-firestore-rules.js",
+    "emulator:start": "firebase emulators:start --only firestore",
+    "emulator:test": "firebase emulators:exec --only firestore \"npm run test:rules\""
+  },
+  "dependencies": {
+    "firebase-admin": "^12.0.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.0.0"
+  }
+}

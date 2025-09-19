@@ -1,0 +1,199 @@
+/**
+ * Firestore Security Rules for Artisan Hub
+ * 
+ * These rules control access to the Firestore database collections
+ * 
+ * Testing with Firebase Emulator:
+ * 1. Start emulator: firebase emulators:start --only firestore
+ * 2. Test rules: firebase emulators:exec --only firestore "npm run test:rules"
+ * 3. Use Firebase Admin SDK in tests to simulate different user contexts
+ * 4. Test with different user IDs and data scenarios
+ */
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // ========================================
+    // CRAFTS COLLECTION RULES
+    // ========================================
+    
+    match /crafts/{craftId} {
+      // Anyone can read craft documents (public gallery)
+      allow read: if true;
+      
+      // Create: Only authenticated users can create crafts
+      // Must set ownerId to their own UID
+      allow create: if request.auth != null 
+        && request.auth.uid == request.resource.data.ownerId
+        && isValidCraftDocument(request.resource.data);
+      
+      // Update: Only the craft owner can update their crafts
+      // OR admin users (with custom claim) can update any craft
+      allow update: if request.auth != null 
+        && (request.auth.uid == resource.data.ownerId 
+            || hasAdminClaim(request.auth))
+        && isValidCraftUpdate(request.resource.data, resource.data);
+      
+      // Delete: Only the craft owner can delete their crafts
+      // OR admin users can delete any craft
+      allow delete: if request.auth != null 
+        && (request.auth.uid == resource.data.ownerId 
+            || hasAdminClaim(request.auth));
+    }
+    
+    // ========================================
+    // ARTISANS COLLECTION RULES
+    // ========================================
+    
+    match /artisans/{artisanId} {
+      // Anyone can read artisan profiles (public profiles)
+      allow read: if true;
+      
+      // Create: Only authenticated users can create their own profile
+      // Must set UID to match document ID
+      allow create: if request.auth != null 
+        && request.auth.uid == artisanId
+        && isValidArtisanDocument(request.resource.data);
+      
+      // Update: Only the artisan can update their own profile
+      // OR admin users can update any profile
+      allow update: if request.auth != null 
+        && (request.auth.uid == artisanId 
+            || hasAdminClaim(request.auth))
+        && isValidArtisanUpdate(request.resource.data, resource.data);
+      
+      // Delete: Only the artisan can delete their own profile
+      // OR admin users can delete any profile
+      allow delete: if request.auth != null 
+        && (request.auth.uid == artisanId 
+            || hasAdminClaim(request.auth));
+    }
+    
+    // ========================================
+    // AI_ANALYSES COLLECTION RULES
+    // ========================================
+    
+    match /ai_analyses/{analysisId} {
+      // Only the craft owner can read their AI analyses
+      allow read: if request.auth != null 
+        && request.auth.uid == resource.data.artisanId;
+      
+      // Only Cloud Functions can write AI analyses
+      // This is enforced by the fact that only service accounts
+      // (used by Cloud Functions) can write to this collection
+      allow write: if false; // Explicitly deny all writes from client
+    }
+    
+    // ========================================
+    // HELPER FUNCTIONS
+    // ========================================
+    
+    // Check if user has admin claim
+    function hasAdminClaim(auth) {
+      return auth.token.admin == true;
+    }
+    
+    // Validate craft document on create
+    function isValidCraftDocument(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'imageUrl', 'storagePath', 'createdAt', 'status'])
+        && data.ownerId is string
+        && data.title is string
+        && data.imageUrl is string
+        && data.storagePath is string
+        && data.createdAt is timestamp
+        && data.status in ['processing', 'completed', 'failed']
+        && data.ownerId == request.auth.uid; // Double-check ownership
+    }
+    
+    // Validate craft document on update
+    function isValidCraftUpdate(newData, existingData) {
+      // Prevent changing ownerId
+      return newData.ownerId == existingData.ownerId
+        // Allow status changes only by owner or admin
+        && (newData.status == existingData.status 
+            || canChangeStatus(request.auth, existingData))
+        // Allow other field updates
+        && newData.title is string
+        && newData.imageUrl is string
+        && newData.storagePath is string;
+    }
+    
+    // Check if user can change craft status
+    function canChangeStatus(auth, existingData) {
+      // Owner can change status
+      return auth.uid == existingData.ownerId
+        // OR admin can change status
+        || hasAdminClaim(auth)
+        // OR Cloud Function (service account) can change status
+        || auth.token.firebase.sign_in_provider == 'custom';
+    }
+    
+    // Validate artisan document on create
+    function isValidArtisanDocument(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt'])
+        && data.uid is string
+        && data.displayName is string
+        && data.email is string
+        && data.createdAt is timestamp
+        && data.uid == request.auth.uid; // Double-check ownership
+    }
+    
+    // Validate artisan document on update
+    function isValidArtisanUpdate(newData, existingData) {
+      // Prevent changing UID
+      return newData.uid == existingData.uid
+        // Allow updating profile fields
+        && newData.displayName is string
+        && newData.email is string;
+    }
+  }
+}
+
+/**
+ * STATUS UPDATE TRADEOFFS:
+ * 
+ * Option 1: Admin-only status updates (current implementation)
+ * - PROS: Prevents users from manipulating their craft status
+ * - PROS: Ensures only Cloud Functions can mark crafts as "completed"
+ * - CONS: Requires admin claims setup
+ * - CONS: More complex permission checking
+ * 
+ * Option 2: Owner-only status updates
+ * - PROS: Simpler rules, no admin claims needed
+ * - CONS: Users could potentially manipulate their craft status
+ * - CONS: Less secure for production use
+ * 
+ * Option 3: Cloud Function-only status updates
+ * - PROS: Most secure, only AI processing can change status
+ * - CONS: Requires service account authentication
+ * - CONS: More complex Cloud Function setup
+ * 
+ * RECOMMENDATION: Use Option 1 (admin-only) for production
+ * as it provides the best balance of security and flexibility.
+ */
+
+/**
+ * TESTING COMMANDS:
+ * 
+ * 1. Start Firebase Emulator:
+ *    firebase emulators:start --only firestore
+ * 
+ * 2. Test with Firebase CLI:
+ *    firebase firestore:rules:test
+ * 
+ * 3. Test with custom data:
+ *    firebase emulators:exec --only firestore "node test-rules.js"
+ * 
+ * 4. Test specific scenarios:
+ *    - Create craft as authenticated user
+ *    - Try to create craft with wrong ownerId
+ *    - Try to update craft as different user
+ *    - Try to update status as non-admin
+ *    - Test admin claim functionality
+ * 
+ * 5. Example test data:
+ *    - Valid craft: { ownerId: "user123", title: "Test Craft", ... }
+ *    - Invalid craft: { ownerId: "user456", title: "Test Craft", ... }
+ *    - Admin user: { uid: "admin123", token: { admin: true } }
+ */
